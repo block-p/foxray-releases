@@ -1,0 +1,87 @@
+name: Sync platform builds
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '19 */6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-builds
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Copy latest Android release
+        shell: bash
+        run: |
+          set -euo pipefail
+          info=$(gh api repos/block-p/foxhole-android/releases/latest)
+          tag=$(jq -r '.tag_name' <<<"$info")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          asset="phone-and-TV-android-foxhole-${tag#v}.apk"
+          test "$(jq -r --arg n "$asset" '[.assets[] | select(.name == $n and .state == "uploaded")] | length' <<<"$info")" = 1
+          if gh release view "$tag" --json assets --jq ".assets[].name" 2>/dev/null | grep -Fxq "$asset"; then
+            exit 0
+          fi
+          mkdir -p downloads
+          gh release download "$tag" -R block-p/foxhole-android -p "$asset" -D downloads
+          expected=$(jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest' <<<"$info")
+          [[ "$expected" == sha256:* ]]
+          printf '%s  %s\n' "${expected#sha256:}" "downloads/$asset" | sha256sum -c -
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "downloads/$asset"
+          else
+            gh release create "$tag" "downloads/$asset" --title "Foxhole Android $tag" --notes "Android APK mirrored from https://github.com/block-p/foxhole-android/releases/tag/$tag" --latest
+          fi
+
+  desktop:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Copy latest successful desktop build
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=$(gh run list -R block-p/foxhole-desktop --workflow release.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          tag="desktop-build-$run"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          mkdir -p downloads
+          for name in foxhole-linux-x86_64 foxhole-linux-aarch64 foxhole-windows-x86_64 foxhole-macos-x86_64 foxhole-macos-aarch64; do
+            gh run download "$run" -R block-p/foxhole-desktop -n "$name" -D "downloads/$name"
+            (cd "downloads/$name" && for sum in *.sha256; do sha256sum -c "$sum"; done)
+          done
+          gh release create "$tag" downloads/*/* --title "Foxhole desktop build $run" --notes "Build artifacts from https://github.com/block-p/foxhole-desktop/actions/runs/$run. macOS supports proxy mode." --prerelease --latest=false
+
+  ios:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Copy latest successful iOS build
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=$(gh run list -R block-p/foxhole-ios --workflow ios.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run" ]; then
+            echo "No successful iOS build is available yet." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$run" =~ ^[0-9]+$ ]]
+          tag="ios-build-$run"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          mkdir -p downloads
+          gh run download "$run" -R block-p/foxhole-ios -n Foxhole-unsigned-ipa -D downloads
+          test -s downloads/Foxhole-unsigned.ipa
+          gh release create "$tag" downloads/Foxhole-unsigned.ipa --title "Foxhole iOS build $run" --notes "Unsigned IPA from https://github.com/block-p/foxhole-ios/actions/runs/$run. Installation requires compatible signing and VPN entitlements." --prerelease --latest=false
