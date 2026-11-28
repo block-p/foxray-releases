@@ -29,6 +29,6 @@ jobs:
             "$build_tools/apksigner" verify --verbose --print-certs "downloads/$name" | tee "downloads/$tag.signature"
             "$build_tools/aapt" dump badging "downloads/$name" | grep -E '^(package:|sdkVersion:|targetSdkVersion:|native-code:)'
           done
-          old=$(grep 'Signer #1 certificate SHA-256 digest:' downloads/v0.1.5.signature)
-          new=$(grep 'Signer #1 certificate SHA-256 digest:' downloads/v0.1.8.signature)
+          old=$(grep 'V2 Signer: certificate SHA-256 digest:' downloads/v0.1.5.signature)
+          new=$(grep 'V2 Signer: certificate SHA-256 digest:' downloads/v0.1.8.signature)
           test "$old" = "$new"
