@@ -69,7 +69,7 @@ jobs:
           set -euo pipefail
           version=$(gh release view -R block-p/foxray-desktop --json tagName --jq .tagName)
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="desktop-build-release-$version"
+          tag="desktop-build-release-${version//./-}"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           mkdir -p published
           gh release download "$version" -R block-p/foxray-desktop -D published
