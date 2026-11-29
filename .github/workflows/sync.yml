@@ -2,6 +2,12 @@ name: Sync platform builds
 
 on:
   workflow_dispatch:
+    inputs:
+      sync_android_only:
+        description: Create an Android-only compatibility release
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: '19 */6 * * *'
 
@@ -14,6 +20,7 @@ concurrency:
 
 jobs:
   android:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.sync_android_only }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -26,7 +33,7 @@ jobs:
           info=$(gh api repos/block-p/foxray-android/releases/latest)
           tag=$(jq -r '.tag_name' <<<"$info")
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          asset="phone-and-TV-android-foxhole-${tag#v}.apk"
+          asset="foxray-android-${tag#v}.apk"
           test "$(jq -r --arg n "$asset" '[.assets[] | select(.name == $n and .state == "uploaded")] | length' <<<"$info")" = 1
           if gh release view "$tag" --json assets --jq ".assets[].name" 2>/dev/null | grep -Fxq "$asset"; then
             exit 0
@@ -39,7 +46,7 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" "downloads/$asset"
           else
-            gh release create "$tag" "downloads/$asset" --title "Foxhole Android $tag" --notes "Android APK mirrored from https://github.com/block-p/foxray-android/releases/tag/$tag" --latest
+            gh release create "$tag" "downloads/$asset" --title "Foxray Android $tag" --notes "Android APK mirrored from https://github.com/block-p/foxray-android/releases/tag/$tag" --latest
           fi
 
   desktop:
@@ -48,21 +55,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Copy latest successful desktop build
-        shell: bash
-        run: |
-          set -euo pipefail
-          run=$(gh run list -R block-p/foxray-desktop --workflow release.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-          [[ "$run" =~ ^[0-9]+$ ]]
-          tag="desktop-build-$run"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          mkdir -p downloads
-          for name in foxhole-linux-x86_64 foxhole-linux-aarch64 foxhole-windows-x86_64 foxhole-macos-x86_64 foxhole-macos-aarch64; do
-            gh run download "$run" -R block-p/foxray-desktop -n "$name" -D "downloads/$name"
-            (cd "downloads/$name" && for sum in *.sha256; do sha256sum -c "$sum"; done)
-          done
-          gh release create "$tag" downloads/*/* --title "Foxhole desktop build $run" --notes "Build artifacts from https://github.com/block-p/foxray-desktop/actions/runs/$run. macOS supports proxy mode." --prerelease --latest=false
-
       - name: Copy latest published desktop release
         shell: bash
         run: |
@@ -72,29 +64,16 @@ jobs:
           tag="desktop-build-release-${version//./-}"
           if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
           mkdir -p published
-          gh release download "$version" -R block-p/foxray-desktop -D published
+          gh release download "$version" -R block-p/foxray-desktop -p 'foxray-*' -D published
           (cd published && for sum in *.sha256; do sha256sum -c "$sum"; done)
-          gh release create "$tag" published/* --title "Foxray desktop $version" --notes "Desktop release mirrored from https://github.com/block-p/foxray-desktop/releases/tag/$version" --prerelease --latest=false
-
-  ios:
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: Copy latest successful iOS build
-        shell: bash
-        run: |
-          set -euo pipefail
-          run=$(gh run list -R block-p/foxray-ios --workflow ios.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-          if [ -z "$run" ]; then
-            echo "No successful iOS build is available yet." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          [[ "$run" =~ ^[0-9]+$ ]]
-          tag="ios-build-$run"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          mkdir -p downloads
-          gh run download "$run" -R block-p/foxray-ios -n Foxhole-unsigned-ipa -D downloads
-          test -s downloads/Foxhole-unsigned.ipa
-          gh release create "$tag" downloads/Foxhole-unsigned.ipa --title "Foxhole iOS build $run" --notes "Unsigned IPA from https://github.com/block-p/foxray-ios/actions/runs/$run. Installation requires compatible signing and VPN entitlements." --prerelease --latest=false
+          for asset in published/foxray-*; do
+            case "$asset" in
+              *.deb|*.exe|*.zip)
+                name=$(basename "$asset")
+                legacy="published/$(sed 's/^foxray-/foxhole-/' <<<"$name")"
+                cp "$asset" "$legacy"
+                (cd published && sha256sum "$(basename "$legacy")") > "$legacy.sha256"
+                ;;
+            esac
+          done
+          gh release create "$tag" published/* --title "Foxray desktop $version" --notes "Desktop assets mirrored from https://github.com/block-p/foxray-desktop/releases/tag/$version. Compatibility names are included for older desktop versions." --prerelease --latest=false

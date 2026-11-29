@@ -1,0 +1,124 @@
+name: Publish all Foxray platforms
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Android and unified release version
+        required: true
+        type: string
+        default: "0.1.13"
+      desktop_version:
+        description: Desktop release version
+        required: true
+        type: string
+        default: "0.1.2"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: foxray-unified-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_VERSION: ${{ inputs.release_version }}
+      DESKTOP_VERSION: ${{ inputs.desktop_version }}
+    steps:
+      - name: Validate release versions
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+      - name: Download signed Android release
+        run: |
+          set -euo pipefail
+          mkdir -p dist/android
+          gh release download "v$RELEASE_VERSION" -R block-p/foxray-android \
+            -p "foxray-android-$RELEASE_VERSION.apk" -D dist/android
+          test -s "dist/android/foxray-android-$RELEASE_VERSION.apk"
+          cp "dist/android/foxray-android-$RELEASE_VERSION.apk" "dist/foxray-android-$RELEASE_VERSION.apk"
+          cp "dist/android/foxray-android-$RELEASE_VERSION.apk" "dist/phone-and-TV-android-foxhole-$RELEASE_VERSION.apk"
+          sha256sum "dist/foxray-android-$RELEASE_VERSION.apk" > "dist/foxray-android-$RELEASE_VERSION.apk.sha256"
+          sha256sum "dist/phone-and-TV-android-foxhole-$RELEASE_VERSION.apk" > "dist/phone-and-TV-android-foxhole-$RELEASE_VERSION.apk.sha256"
+
+      - name: Download desktop release for Linux, Windows, and macOS
+        run: |
+          set -euo pipefail
+          mkdir -p dist/desktop
+          gh release download "v$DESKTOP_VERSION" -R block-p/foxray-desktop \
+            -p 'foxray-*' -D dist/desktop
+          gh release download "v$DESKTOP_VERSION" -R block-p/foxray-desktop \
+            -p 'wintun-LICENSE.txt' -D dist/desktop
+          (cd dist/desktop && for sum in foxray-*.sha256; do sha256sum -c "$sum"; done)
+          cp dist/desktop/foxray-* dist/
+          cp dist/desktop/wintun-LICENSE.txt dist/
+          for asset in dist/foxray-linux-*.deb dist/foxray-windows-*.exe dist/foxray-macos-*.zip; do
+            test -f "$asset"
+            name=${asset##*/}
+            [[ "$name" == *"-v$DESKTOP_VERSION."* || "$name" == *"-v$DESKTOP_VERSION-setup."* ]]
+          done
+
+      - name: Download the latest iOS IPA for this source revision
+        run: |
+          set -euo pipefail
+          head=$(gh api repos/block-p/foxray-ios/commits/main --jq .sha)
+          run=$(gh run list -R block-p/foxray-ios --workflow ios.yml --branch main --status success --limit 20 \
+            --json databaseId,headSha | jq -r --arg head "$head" '[.[] | select(.headSha == $head)][0].databaseId // empty')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          mkdir -p dist/ios
+          gh run download "$run" -R block-p/foxray-ios -n foxray-unsigned-ipa -D dist/ios
+          source_ipa="dist/ios/Foxray-unsigned-v$RELEASE_VERSION.ipa"
+          test -s "$source_ipa"
+          cp "$source_ipa" "dist/foxray-ios-unsigned-v$RELEASE_VERSION.ipa"
+          sha256sum "dist/foxray-ios-unsigned-v$RELEASE_VERSION.ipa" > "dist/foxray-ios-unsigned-v$RELEASE_VERSION.ipa.sha256"
+
+      - name: Write release manifest and checksums
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import os
+
+          root = Path("dist")
+          files = sorted(p for p in root.iterdir() if p.is_file() and p.name != "SHA256SUMS")
+          manifest = {
+              "product": "Foxray",
+              "release": os.environ["RELEASE_VERSION"],
+              "android": os.environ["RELEASE_VERSION"],
+              "desktop": os.environ["DESKTOP_VERSION"],
+              "ios": os.environ["RELEASE_VERSION"],
+              "assets": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
+          }
+          (root / "foxray-release.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          with (root / "SHA256SUMS").open("w") as out:
+              for path in sorted(p for p in root.iterdir() if p.is_file() and p.name != "SHA256SUMS"):
+                  out.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+          PY
+          rm -rf dist/android dist/desktop dist/ios
+
+      - name: Publish combined stable release
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Foxray $RELEASE_VERSION packages for all supported platforms.
+
+          - Android: $RELEASE_VERSION
+          - Linux, Windows, and macOS desktop: $DESKTOP_VERSION
+          - iOS: unsigned IPA, build version $RELEASE_VERSION
+
+          The Android compatibility-named APK is included so existing Foxhole Android versions can update in place. New downloads use the Foxray filename.
+
+          The iOS IPA is unsigned. Installing it requires a compatible Apple signing certificate and Network Extension entitlement.
+
+          SHA-256 files and `foxray-release.json` accompany the packages. Sources: https://github.com/block-p/foxray-android, https://github.com/block-p/foxray-desktop, and https://github.com/block-p/foxray-ios.
+          EOF
+          gh release create "v$RELEASE_VERSION" dist/* -R "$GH_REPO" \
+            --title "Foxray $RELEASE_VERSION — All platforms" \
+            --notes-file release-notes.md --latest
