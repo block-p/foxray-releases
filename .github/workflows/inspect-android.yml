@@ -22,8 +22,8 @@ jobs:
           mkdir -p downloads
           for tag in v0.1.5 v0.1.8; do
             name="phone-and-TV-android-foxhole-${tag#v}.apk"
-            gh release download "$tag" -R block-p/foxhole-android -p "$name" -D downloads
-            expected=$(gh api "repos/block-p/foxhole-android/releases/tags/$tag" --jq ".assets[] | select(.name == \"$name\") | .digest")
+            gh release download "$tag" -R block-p/foxray-android -p "$name" -D downloads
+            expected=$(gh api "repos/block-p/foxray-android/releases/tags/$tag" --jq ".assets[] | select(.name == \"$name\") | .digest")
             printf '%s  %s\n' "${expected#sha256:}" "downloads/$name" | sha256sum -c -
             build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
             "$build_tools/apksigner" verify --verbose --print-certs "downloads/$name" | tee "downloads/$tag.signature"
